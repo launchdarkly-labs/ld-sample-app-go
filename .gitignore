@@ -19,3 +19,10 @@
 
 # Go workspace file
 go.work
+
+# The program that `go build` makes
+/LdSampleAppGo
+
+# Local keys and macOS clutter
+.env
+.DS_Store
