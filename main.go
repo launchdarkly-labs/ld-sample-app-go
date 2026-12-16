@@ -6,6 +6,7 @@
 //   1. Connecting to LaunchDarkly      -> main()
 //   2. Building a context              -> buildContext()
 //   3. Evaluating a flag for a context -> getProducts()
+//   4. Sending a custom event          -> addToCart()
 
 package main
 
@@ -21,6 +22,7 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/launchdarkly/go-sdk-common/v3/ldcontext"
+	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 	ld "github.com/launchdarkly/go-server-sdk/v7"
 )
 
@@ -109,23 +111,30 @@ func getConfig(clientSideID string) http.HandlerFunc {
 	}
 }
 
+// findShopper finds the shopper the browser asked for. Falls back to the
+// guest.
+func findShopper(r *http.Request) Shopper {
+	for _, shopper := range shoppers {
+		if shopper.Key == r.URL.Query().Get("shopper") {
+			return shopper
+		}
+	}
+	return shoppers[0]
+}
+
 // GET /api/products?shopper=alex-rivera
 // Evaluates the memberPricing flag in Go for the chosen shopper.
 func getProducts(w http.ResponseWriter, r *http.Request) {
-	// Find the shopper the browser asked for. Fall back to the guest.
-	shopper := shoppers[0]
-	for _, each := range shoppers {
-		if each.Key == r.URL.Query().Get("shopper") {
-			shopper = each
-		}
-	}
-	context := buildContext(shopper)
+	context := buildContext(findShopper(r))
 
 	// Evaluate the flag. The last argument is the fallback value, used when
 	// the flag does not exist or LaunchDarkly cannot be reached. In those
 	// cases the SDK also returns an error. We do not need it here, because
 	// the fallback value is all we want.
-	memberPricing, _ := client.BoolVariation("memberPricing", context, false)
+	//
+	// BoolVariation() gives only the value. BoolVariationDetail() also
+	// gives the reason for the value, such as which rule matched.
+	memberPricing, detail, _ := client.BoolVariationDetail("memberPricing", context, false)
 
 	pricedProducts := []Product{}
 	for _, product := range products {
@@ -138,9 +147,24 @@ func getProducts(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sendJSON(w, map[string]any{
-		"memberPricing": memberPricing,
-		"products":      pricedProducts,
+		"memberPricing":       memberPricing,
+		"memberPricingReason": detail.Reason,
+		"products":            pricedProducts,
 	})
+}
+
+// POST /api/cart?shopper=alex-rivera&product=Bucket%20Hat
+// Sends a custom event to LaunchDarkly. Metrics count these events, so
+// you can measure what a flag change does to your shoppers.
+func addToCart(w http.ResponseWriter, r *http.Request) {
+	context := buildContext(findShopper(r))
+	product := r.URL.Query().Get("product")
+
+	// "add-to-cart" is the event key. A metric in LaunchDarkly listens for
+	// this key. The data is optional and can be any JSON.
+	client.TrackData("add-to-cart", context, ldvalue.ObjectBuild().SetString("product", product).Build())
+
+	sendJSON(w, map[string]any{"event": "add-to-cart", "product": product})
 }
 
 // sendJSON writes a value to the browser as JSON.
@@ -205,6 +229,7 @@ func main() {
 
 	http.HandleFunc("GET /api/config", getConfig(clientSideID))
 	http.HandleFunc("GET /api/products", getProducts)
+	http.HandleFunc("POST /api/cart", addToCart)
 
 	// Everything else is a plain file from the static folder.
 	http.Handle("/", noCache(http.FileServer(http.Dir("static"))))
